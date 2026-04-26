@@ -1,0 +1,992 @@
+<!DOCTYPE html>
+<html lang="sv">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#fbf6ea">
+<title>Stjärnjakten</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; -webkit-tap-highlight-color:transparent; user-select:none; -webkit-user-select:none; }
+  html, body {
+    width:100%; height:100%; overflow:hidden;
+    background:#fbf6ea;
+    font-family:'Comic Sans MS','Chalkboard SE',cursive,sans-serif;
+    touch-action:none; overscroll-behavior:none;
+  }
+  #game { display:block; position:absolute; inset:0; width:100%; height:100%; }
+
+  .hud {
+    position:fixed; top:env(safe-area-inset-top, 0); left:0; right:0;
+    display:flex; justify-content:space-between; padding:14px 22px;
+    pointer-events:none; font-size:22px; font-weight:bold; color:#231d18;
+    text-shadow: 0 0 6px rgba(251,246,234,0.95);
+    z-index:5;
+  }
+
+  .controls {
+    position:fixed; bottom:env(safe-area-inset-bottom, 0); left:0; right:0;
+    display:flex; justify-content:space-between; align-items:flex-end;
+    padding: 0 24px 24px; pointer-events:none; z-index:5;
+  }
+  .pad { display:flex; gap:14px; pointer-events:auto; }
+  .btn {
+    width:78px; height:78px; border-radius:50%;
+    background:rgba(255,253,245,0.85); border:3px solid #231d18;
+    display:flex; align-items:center; justify-content:center;
+    font-size:34px; color:#231d18; font-weight:bold;
+    box-shadow: 0 4px 0 rgba(35,29,24,0.25);
+    transition: transform 0.05s, box-shadow 0.05s;
+  }
+  .btn.active { background:#fff5b3; transform:translateY(2px); box-shadow:0 2px 0 rgba(35,29,24,0.25); }
+  #jump { width:96px; height:96px; font-size:40px; }
+
+  .overlay {
+    position:fixed; inset:0; display:none;
+    align-items:center; justify-content:center; flex-direction:column;
+    background:rgba(251,246,234,0.95); gap:24px; padding:30px;
+    z-index:10; text-align:center;
+  }
+  .overlay.show { display:flex; }
+  .overlay h1 { font-size:44px; color:#231d18; }
+  .overlay p { font-size:22px; color:#3a3128; }
+  .overlay button {
+    font: inherit; font-size:26px; padding:14px 36px;
+    border-radius:14px; border:3px solid #231d18; background:#fffdf5;
+    box-shadow:0 4px 0 #231d18; cursor:pointer; color:#231d18; font-weight:bold;
+  }
+  .overlay button:active { transform:translateY(2px); box-shadow:0 2px 0 #231d18; }
+
+  .start-banner {
+    position:fixed; top:50%; left:50%; transform:translate(-50%, -50%);
+    background:rgba(255,253,245,0.94); border:3px solid #231d18;
+    border-radius:18px; padding:18px 28px; font-size:22px; color:#231d18;
+    box-shadow:0 4px 0 #231d18; z-index:8; pointer-events:none;
+    transition: opacity 0.5s; text-align:center; max-width:80%;
+  }
+  .start-banner.fade { opacity:0; }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+
+<div class="hud">
+  <div id="hud-level">Bana 1</div>
+  <div id="hud-stars">⭐ 0/2</div>
+</div>
+
+<div class="controls">
+  <div class="pad">
+    <div class="btn" id="btn-left">◀</div>
+    <div class="btn" id="btn-right">▶</div>
+  </div>
+  <div class="pad">
+    <div class="btn" id="jump">⤒</div>
+  </div>
+</div>
+
+<div class="start-banner" id="banner">Samla stjärnorna och hoppa in i dörren!</div>
+
+<div class="overlay" id="overlay">
+  <h1 id="overlay-title">Hoppsan!</h1>
+  <p id="overlay-msg"></p>
+  <button id="overlay-btn">Spela igen</button>
+</div>
+
+<script>
+(function(){
+  // ============================================================
+  //   SETUP
+  // ============================================================
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  const dpr = Math.max(1, Math.min(3, window.devicePixelRatio || 1));
+
+  const WORLD_W = 1280, WORLD_H = 720;
+  const LAVA_Y = 600;
+
+  let scale = 1, offX = 0, offY = 0;
+
+  function resize() {
+    const w = window.innerWidth, h = window.innerHeight;
+    canvas.width = Math.floor(w * dpr);
+    canvas.height = Math.floor(h * dpr);
+    canvas.style.width = w + 'px';
+    canvas.style.height = h + 'px';
+    const sx = w / WORLD_W, sy = h / WORLD_H;
+    scale = Math.min(sx, sy);
+    offX = (w - WORLD_W * scale) / 2;
+    offY = (h - WORLD_H * scale) / 2;
+  }
+  window.addEventListener('resize', resize);
+  window.addEventListener('orientationchange', () => setTimeout(resize, 100));
+  resize();
+
+  // ============================================================
+  //   INPUT
+  // ============================================================
+  const input = { left:false, right:false, jump:false, jumpPressed:false };
+
+  function bindBtn(id, key) {
+    const el = document.getElementById(id);
+    const press = e => {
+      if (e.cancelable) e.preventDefault();
+      input[key] = true;
+      if (key === 'jump') input.jumpPressed = true;
+      el.classList.add('active');
+    };
+    const release = e => {
+      if (e && e.cancelable) e.preventDefault();
+      input[key] = false;
+      el.classList.remove('active');
+    };
+    el.addEventListener('touchstart', press, {passive:false});
+    el.addEventListener('touchend', release, {passive:false});
+    el.addEventListener('touchcancel', release, {passive:false});
+    el.addEventListener('mousedown', press);
+    el.addEventListener('mouseup', release);
+    el.addEventListener('mouseleave', release);
+  }
+  bindBtn('btn-left','left');
+  bindBtn('btn-right','right');
+  bindBtn('jump','jump');
+
+  window.addEventListener('keydown', e => {
+    if (e.code === 'ArrowLeft' || e.code === 'KeyA') input.left = true;
+    else if (e.code === 'ArrowRight' || e.code === 'KeyD') input.right = true;
+    else if (e.code === 'Space' || e.code === 'ArrowUp' || e.code === 'KeyW') {
+      if (!input.jump) input.jumpPressed = true;
+      input.jump = true;
+    }
+  });
+  window.addEventListener('keyup', e => {
+    if (e.code === 'ArrowLeft' || e.code === 'KeyA') input.left = false;
+    else if (e.code === 'ArrowRight' || e.code === 'KeyD') input.right = false;
+    else if (e.code === 'Space' || e.code === 'ArrowUp' || e.code === 'KeyW') input.jump = false;
+  });
+
+  canvas.addEventListener('touchstart', e => e.preventDefault(), {passive:false});
+  canvas.addEventListener('touchmove', e => e.preventDefault(), {passive:false});
+
+  // ============================================================
+  //   PHYSICS CONSTANTS
+  // ============================================================
+  const GRAVITY = 1800;
+  const MOVE_SPEED = 320;
+  const JUMP_VEL = -850;
+  const TRAMPOLINE_VEL = -1250;
+  const STOMP_VEL = -700;
+  const PLAYER_W = 38, PLAYER_H = 38;
+
+  // ============================================================
+  //   STATE
+  // ============================================================
+  const state = {
+    levelNum: 1,
+    level: null,
+    player: null,
+    starsCollected: 0,
+    totalStars: 0,
+    particles: [],
+    gameOver: false,
+    won: false,
+    lavaPhase: 0,
+    bannerShownForLevel: 0,
+  };
+
+  // ============================================================
+  //   LEVELS
+  // ============================================================
+  function makeLevel1() {
+    const platforms = [
+      { x: 80,  y: 540, w: 380, h: 90, type: 'boat' },
+      { x: 880, y: 560, w: 130, h: 40, type: 'trampoline' },
+      { x: 700, y: 400, w: 150, h: 24, type: 'platform' },
+      { x: 470, y: 300, w: 140, h: 24, type: 'platform' },
+      { x: 200, y: 220, w: 180, h: 24, type: 'platform' },
+    ];
+    return {
+      platforms,
+      stars: [
+        { x: 775, y: 360, taken: false },
+        { x: 540, y: 260, taken: false },
+      ],
+      enemies: [
+        { x: 280, y: 480, w: 50, h: 60, vx: 90, range: [110, 420], dead:false },
+        { x: 920, y: 500, w: 50, h: 60, vx: 70, range: [885, 985], dead:false },
+      ],
+      door: { x: 250, y: 140, w: 60, h: 80, platform: 4 },
+      playerStart: { x: 220, y: 540 },
+    };
+  }
+
+  function makeRandomLevel(num) {
+    const numStars = Math.min(2 + Math.floor((num - 1) / 2), 5);
+    const platforms = [];
+    const stars = [];
+    const enemies = [];
+
+    const boatW = 320 + Math.random() * 80;
+    const boatLeft = Math.random() < 0.5;
+    const boatX = boatLeft ? 60 + Math.random() * 80 : WORLD_W - boatW - 60 - Math.random() * 80;
+    platforms.push({ x: boatX, y: 540, w: boatW, h: 90, type: 'boat' });
+
+    const trampW = 130;
+    const trampX = boatLeft
+      ? WORLD_W - trampW - 100 - Math.random() * 80
+      : 100 + Math.random() * 80;
+    platforms.push({ x: trampX, y: 560, w: trampW, h: 40, type: 'trampoline' });
+
+    let curX = trampX + trampW / 2;
+    let curY = 460;
+    let dir = boatLeft ? -1 : 1;
+    for (let i = 0; i < numStars; i++) {
+      const w = 130 + Math.random() * 40;
+      const dxBase = 160 + Math.random() * 60;
+      const dx = dir * dxBase;
+      let nextX = curX + dx;
+      if (nextX < 100) { nextX = 100 + Math.random() * 80; dir = 1; }
+      if (nextX + w > WORLD_W - 100) { nextX = WORLD_W - 100 - w - Math.random() * 80; dir = -1; }
+      const dy = 90 + Math.random() * 20;
+      curY -= dy;
+      platforms.push({ x: nextX, y: curY, w, h: 24, type: 'platform' });
+      stars.push({ x: nextX + w / 2, y: curY - 50, taken: false });
+      curX = nextX + w / 2;
+      dir = -dir;
+    }
+
+    const top = platforms[platforms.length - 1];
+    top.w = Math.max(top.w, 150);
+    if (top.x + top.w > WORLD_W - 80) top.x = WORLD_W - 80 - top.w;
+
+    const lastStar = stars[stars.length - 1];
+    if (lastStar) lastStar.x = top.x + top.w * 0.25;
+
+    if (Math.random() < 0.85) {
+      enemies.push({
+        x: boatX + 80, y: 480, w: 48, h: 58,
+        vx: 70 + Math.random() * 40,
+        range: [boatX + 30, boatX + boatW - 78], dead: false,
+      });
+    }
+    if (num >= 2) {
+      for (let i = 2; i < platforms.length - 1; i++) {
+        if (Math.random() < 0.45) {
+          const p = platforms[i];
+          if (p.w >= 110) {
+            enemies.push({
+              x: p.x + 10, y: p.y - 56, w: 42, h: 56,
+              vx: 60 + Math.random() * 40,
+              range: [p.x + 4, p.x + p.w - 46], dead: false,
+            });
+          }
+        }
+      }
+    }
+    if (num >= 4 && Math.random() < 0.5) {
+      enemies.push({
+        x: trampX + 10, y: 504, w: 44, h: 56,
+        vx: 80 + Math.random() * 40,
+        range: [trampX - 30, trampX + trampW - 14], dead: false,
+      });
+    }
+
+    return {
+      platforms,
+      stars,
+      enemies,
+      door: { x: top.x + top.w * 0.65 - 30, y: top.y - 80, w: 60, h: 80 },
+      playerStart: { x: boatX + boatW / 2, y: 540 },
+    };
+  }
+
+  function loadLevel(num) {
+    state.levelNum = num;
+    state.level = num === 1 ? makeLevel1() : makeRandomLevel(num);
+    state.totalStars = state.level.stars.length;
+    state.starsCollected = 0;
+    state.particles = [];
+    state.gameOver = false;
+    state.won = false;
+    const ps = state.level.playerStart;
+    state.player = {
+      x: ps.x - PLAYER_W / 2,
+      y: ps.y - PLAYER_H,
+      w: PLAYER_W, h: PLAYER_H,
+      vx: 0, vy: 0,
+      onGround: false, dead: false, facing: 1,
+      canCutJump: false,
+      animPhase: 0,
+    };
+    updateHud();
+
+    if (num === 1 && state.bannerShownForLevel !== 1) {
+      const banner = document.getElementById('banner');
+      banner.textContent = 'Samla stjärnorna och hoppa in i dörren!';
+      banner.classList.remove('fade');
+      banner.style.display = 'block';
+      setTimeout(() => banner.classList.add('fade'), 2500);
+      setTimeout(() => banner.style.display = 'none', 3200);
+      state.bannerShownForLevel = 1;
+    }
+  }
+
+  function updateHud() {
+    document.getElementById('hud-level').textContent = 'Bana ' + state.levelNum;
+    document.getElementById('hud-stars').textContent = `⭐ ${state.starsCollected}/${state.totalStars}`;
+  }
+
+  // ============================================================
+  //   PHYSICS UPDATE
+  // ============================================================
+  function rectsOverlap(a, b) {
+    return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+  }
+
+  function update(dt) {
+    if (state.gameOver || state.won) return;
+    const p = state.player;
+    p.animPhase += dt;
+
+    let ax = 0;
+    if (input.left) ax -= 1;
+    if (input.right) ax += 1;
+    p.vx = ax * MOVE_SPEED;
+    if (ax !== 0) p.facing = ax;
+
+    if (input.jumpPressed && p.onGround) {
+      p.vy = JUMP_VEL;
+      p.onGround = false;
+      p.canCutJump = true;
+    }
+    input.jumpPressed = false;
+
+    if (p.canCutJump && !input.jump && p.vy < -250) {
+      p.vy = -250;
+      p.canCutJump = false;
+    }
+    if (p.vy >= 0) p.canCutJump = false;
+
+    p.vy += GRAVITY * dt;
+    if (p.vy > 1700) p.vy = 1700;
+
+    p.x += p.vx * dt;
+    for (const plat of state.level.platforms) {
+      if (plat.type === 'trampoline') continue;
+      if (rectsOverlap(p, plat)) {
+        if (p.vx > 0) p.x = plat.x - p.w;
+        else if (p.vx < 0) p.x = plat.x + plat.w;
+        p.vx = 0;
+      }
+    }
+
+    p.y += p.vy * dt;
+    p.onGround = false;
+    for (const plat of state.level.platforms) {
+      if (rectsOverlap(p, plat)) {
+        if (p.vy > 0) {
+          p.y = plat.y - p.h;
+          if (plat.type === 'trampoline') {
+            p.vy = TRAMPOLINE_VEL;
+            p.canCutJump = false;
+            spawnBounceParticles(plat);
+          } else {
+            p.vy = 0;
+            p.onGround = true;
+          }
+        } else if (p.vy < 0 && plat.type !== 'trampoline') {
+          p.y = plat.y + plat.h;
+          p.vy = 0;
+        }
+      }
+    }
+
+    if (p.x < 0) p.x = 0;
+    if (p.x + p.w > WORLD_W) p.x = WORLD_W - p.w;
+
+    if (p.y + p.h > LAVA_Y + 8) die('Lavan tog dig!');
+
+    for (const e of state.level.enemies) {
+      if (e.dead) continue;
+      e.x += e.vx * dt;
+      if (e.x < e.range[0]) { e.x = e.range[0]; e.vx = Math.abs(e.vx); }
+      if (e.x + e.w > e.range[1]) { e.x = e.range[1] - e.w; e.vx = -Math.abs(e.vx); }
+
+      if (rectsOverlap(p, e)) {
+        if (p.vy > 0 && (p.y + p.h - 14) < e.y) {
+          e.dead = true;
+          p.vy = STOMP_VEL;
+          p.canCutJump = false;
+          spawnStompParticles(e);
+        } else {
+          die('Den arga tog dig!');
+        }
+      }
+    }
+
+    for (const s of state.level.stars) {
+      if (s.taken) continue;
+      const sBox = { x: s.x - 22, y: s.y - 22, w: 44, h: 44 };
+      if (rectsOverlap(p, sBox)) {
+        s.taken = true;
+        state.starsCollected++;
+        spawnStarParticles(s);
+        updateHud();
+      }
+    }
+
+    if (state.starsCollected >= state.totalStars) {
+      const d = state.level.door;
+      if (rectsOverlap(p, d)) win();
+    }
+
+    state.lavaPhase += dt * 1.5;
+
+    for (const part of state.particles) {
+      part.x += part.vx * dt;
+      part.y += part.vy * dt;
+      part.vy += 900 * dt;
+      part.life -= dt;
+    }
+    state.particles = state.particles.filter(pp => pp.life > 0);
+  }
+
+  function spawnStarParticles(s) {
+    for (let i = 0; i < 18; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const v = 120 + Math.random() * 220;
+      state.particles.push({
+        x: s.x, y: s.y,
+        vx: Math.cos(a) * v, vy: Math.sin(a) * v - 100,
+        life: 0.7, color: '#3e6dc4', size: 4 + Math.random() * 4,
+      });
+    }
+  }
+  function spawnBounceParticles(plat) {
+    for (let i = 0; i < 10; i++) {
+      state.particles.push({
+        x: plat.x + Math.random() * plat.w,
+        y: plat.y + 6,
+        vx: (Math.random() - 0.5) * 240,
+        vy: -100 - Math.random() * 120,
+        life: 0.5, color: '#888', size: 3 + Math.random() * 2,
+      });
+    }
+  }
+  function spawnStompParticles(e) {
+    for (let i = 0; i < 14; i++) {
+      const a = Math.random() * Math.PI * 2;
+      state.particles.push({
+        x: e.x + e.w / 2, y: e.y + e.h / 2,
+        vx: Math.cos(a) * 200, vy: Math.sin(a) * 200 - 80,
+        life: 0.6, color: '#c83838', size: 4 + Math.random() * 3,
+      });
+    }
+  }
+
+  function die(reason) {
+    if (state.gameOver) return;
+    state.gameOver = true;
+    state.player.vy = -300;
+    state.player.vx = 0;
+    setTimeout(() => showOverlay('Hoppsan! 🔥', reason || 'Försök igen!', 'Försök igen', () => loadLevel(state.levelNum)), 700);
+  }
+  function win() {
+    if (state.won) return;
+    state.won = true;
+    const d = state.level.door;
+    for (let i = 0; i < 30; i++) {
+      const a = Math.random() * Math.PI * 2;
+      state.particles.push({
+        x: d.x + d.w / 2, y: d.y + d.h / 2,
+        vx: Math.cos(a) * 280, vy: Math.sin(a) * 280 - 200,
+        life: 0.9, color: ['#3e6dc4','#ffd84a','#7bc242'][i%3], size: 5 + Math.random() * 4,
+      });
+    }
+    setTimeout(() => loadLevel(state.levelNum + 1), 900);
+  }
+
+  function showOverlay(title, msg, btnLabel, onBtn) {
+    const ov = document.getElementById('overlay');
+    document.getElementById('overlay-title').textContent = title;
+    document.getElementById('overlay-msg').textContent = msg;
+    const b = document.getElementById('overlay-btn');
+    b.textContent = btnLabel;
+    b.onclick = () => { ov.classList.remove('show'); onBtn(); };
+    ov.classList.add('show');
+  }
+
+  // ============================================================
+  //   HAND-DRAWN HELPERS (paper + marker aesthetic)
+  // ============================================================
+  function noise(s) {
+    const x = Math.sin(s * 12.9898) * 43758.5453;
+    return (x - Math.floor(x)) - 0.5; // -0.5..0.5
+  }
+  function mulberry32(seed) {
+    return function() {
+      seed = (seed + 0x6D2B79F5) | 0;
+      let t = seed;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  // Marker palette
+  const INK         = '#231d18';
+  const PAPER       = '#fbf6ea';
+  const PAPER_FILL  = '#fffdf5';
+  const RED         = '#cc3a36';
+  const RED_DEEP    = '#982422';
+  const RED_BG      = '#fae3df';
+  const GREEN       = '#7ec244';
+  const GREEN_DEEP  = '#3a6b1a';
+  const BLUE        = '#4470c4';
+
+  function strokePts(pts, color, w) {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = w;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(pts[0].x, pts[0].y);
+    for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+    ctx.stroke();
+  }
+  function fillPts(pts, color) {
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(pts[0].x, pts[0].y);
+    for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  // Wobbly oval/circle
+  function ovalPath(cx, cy, rx, ry, jitter, seed, segs) {
+    segs = segs || 28;
+    const pts = [];
+    for (let i = 0; i < segs; i++) {
+      const a = (i / segs) * Math.PI * 2;
+      const jx = noise(seed + i * 1.7) * jitter;
+      const jy = noise(seed - i * 1.3) * jitter;
+      pts.push({ x: cx + Math.cos(a) * rx + jx, y: cy + Math.sin(a) * ry + jy });
+    }
+    pts.push(pts[0]);
+    return pts;
+  }
+
+  function lineWobblyPath(x1, y1, x2, y2, jitter, seed, segs) {
+    segs = segs || 8;
+    const pts = [];
+    for (let i = 0; i <= segs; i++) {
+      const t = i / segs;
+      let x = x1 + (x2 - x1) * t;
+      let y = y1 + (y2 - y1) * t;
+      if (i > 0 && i < segs) {
+        x += noise(seed + i * 1.7) * jitter;
+        y += noise(seed + i * 2.7) * jitter;
+      }
+      pts.push({ x, y });
+    }
+    return pts;
+  }
+
+  function starPath(cx, cy, outer, inner, jitter, seed) {
+    const pts = [];
+    for (let i = 0; i <= 10; i++) {
+      const r = i % 2 === 0 ? outer : inner;
+      const a = -Math.PI / 2 + i * Math.PI / 5;
+      pts.push({
+        x: cx + Math.cos(a) * r + noise(seed + i * 1.7) * jitter,
+        y: cy + Math.sin(a) * r + noise(seed + i * 2.7) * jitter,
+      });
+    }
+    return pts;
+  }
+
+  // ============================================================
+  //   ENTITY DRAWING (hand-drawn marker style)
+  // ============================================================
+  function drawBoat(p) {
+    const seed = Math.floor(p.x * 13 + p.y * 7);
+    const pts = [];
+    // Top edge
+    const Nt = 14;
+    for (let i = 0; i <= Nt; i++) {
+      const t = i / Nt;
+      pts.push({ x: p.x + p.w * t, y: p.y + noise(seed + i * 1.7) * 1.5 });
+    }
+    // Right diagonal down
+    const Nr = 6;
+    for (let i = 1; i <= Nr; i++) {
+      const t = i / Nr;
+      pts.push({
+        x: p.x + p.w - 30 * t + noise(seed + 100 + i) * 1.5,
+        y: p.y + p.h * t + noise(seed + 100 + i * 2) * 1.5,
+      });
+    }
+    // Bottom curve (quadratic Bezier sampled)
+    const Nb = 26;
+    const sx = p.x + p.w - 30, sy = p.y + p.h;
+    const cx = p.x + p.w / 2,  cy = p.y + p.h + 28;
+    const ex = p.x + 30,       ey = p.y + p.h;
+    for (let i = 1; i <= Nb; i++) {
+      const t = i / Nb, u = 1 - t;
+      pts.push({
+        x: u*u*sx + 2*u*t*cx + t*t*ex + noise(seed + 200 + i) * 1.5,
+        y: u*u*sy + 2*u*t*cy + t*t*ey + noise(seed + 200 + i * 2) * 1.5,
+      });
+    }
+    // Left diagonal up
+    const Nl = 6;
+    for (let i = 1; i <= Nl; i++) {
+      const t = i / Nl;
+      pts.push({
+        x: p.x + 30 - 30 * t + noise(seed + 300 + i) * 1.5,
+        y: p.y + p.h - p.h * t + noise(seed + 300 + i * 2) * 1.5,
+      });
+    }
+    fillPts(pts, PAPER_FILL);
+    strokePts(pts, INK, 4.5);
+  }
+
+  function drawTrampoline(p) {
+    const seed = Math.floor(p.x * 11 + p.y * 5);
+    const cx = p.x + p.w / 2, cy = p.y + 10;
+    // Outer mat
+    const outer = ovalPath(cx, cy, p.w / 2, 10, 1.2, seed);
+    fillPts(outer, PAPER_FILL);
+    strokePts(outer, INK, 4);
+    // Inner mark
+    const inner = ovalPath(cx, cy, p.w / 2 - 18, 5, 0.8, seed + 17);
+    strokePts(inner, INK, 3);
+    // Legs
+    const legs = [
+      [p.x + 14, p.y + 16, p.x + 4, p.y + p.h, seed + 30],
+      [p.x + p.w - 14, p.y + 16, p.x + p.w - 4, p.y + p.h, seed + 31],
+      [p.x + p.w / 2 - 14, p.y + 18, p.x + p.w / 2 - 18, p.y + p.h, seed + 32],
+      [p.x + p.w / 2 + 14, p.y + 18, p.x + p.w / 2 + 18, p.y + p.h, seed + 33],
+    ];
+    for (const [x1, y1, x2, y2, s] of legs) {
+      strokePts(lineWobblyPath(x1, y1, x2, y2, 1, s, 6), INK, 4);
+    }
+  }
+
+  function drawPlatform(p) {
+    if (p.type === 'boat') return drawBoat(p);
+    if (p.type === 'trampoline') return drawTrampoline(p);
+    // Wobbly oval — like the small black ovals in the drawing
+    const seed = Math.floor(p.x * 7 + p.y * 11);
+    const cx = p.x + p.w / 2;
+    const cy = p.y + p.h / 2;
+    const path = ovalPath(cx, cy, p.w / 2, p.h / 2 + 4, 1.5, seed);
+    fillPts(path, PAPER_FILL);
+    strokePts(path, INK, 4.5);
+  }
+
+  function drawPlayer() {
+    const p = state.player;
+    const cx = p.x + p.w / 2;
+    const cy = p.y + p.h / 2;
+    const r = p.w / 2;
+    const seed = 999;
+    // Outer green body
+    const body = ovalPath(cx, cy, r, r, 1.4, seed);
+    fillPts(body, GREEN);
+    strokePts(body, GREEN_DEEP, 3.5);
+    // Inner darker face (subtle)
+    const inner = ovalPath(cx + p.facing * 1, cy + 2, r * 0.55, r * 0.55, 0.8, seed + 7);
+    fillPts(inner, 'rgba(60, 100, 30, 0.25)');
+    // Tiny dot eyes
+    ctx.fillStyle = INK;
+    const ex = cx + p.facing * 2;
+    ctx.beginPath(); ctx.arc(ex - 4, cy - 3, 2, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(ex + 4, cy - 3, 2, 0, Math.PI * 2); ctx.fill();
+  }
+
+  function drawEnemy(e) {
+    if (e.dead) return;
+    const cx = e.x + e.w / 2, cy = e.y + e.h / 2 + 4;
+    const seed = Math.floor(e.x * 13 + e.y * 7) + 100;
+
+    // Two horns/ears (drawn first, behind body)
+    const lookDir = e.vx > 0 ? 1 : -1;
+    // Left horn — pointy triangle
+    const lh = [
+      { x: cx - e.w / 4 + noise(seed + 1)*1, y: cy - e.h / 2 + 8 },
+      { x: cx - e.w / 3 + noise(seed + 2)*1.5, y: cy - e.h / 2 - 12 + noise(seed + 3)*1.5 },
+      { x: cx - e.w / 8 + noise(seed + 4)*1, y: cy - e.h / 2 + 4 },
+    ];
+    fillPts(lh, RED_DEEP);
+    strokePts(lh.concat([lh[0]]), RED_DEEP, 3);
+    // Right horn
+    const rh = [
+      { x: cx + e.w / 4 + noise(seed + 5)*1, y: cy - e.h / 2 + 8 },
+      { x: cx + e.w / 3 + noise(seed + 6)*1.5, y: cy - e.h / 2 - 12 + noise(seed + 7)*1.5 },
+      { x: cx + e.w / 8 + noise(seed + 8)*1, y: cy - e.h / 2 + 4 },
+    ];
+    fillPts(rh, RED_DEEP);
+    strokePts(rh.concat([rh[0]]), RED_DEEP, 3);
+
+    // Body — red wobbly oval
+    const body = ovalPath(cx, cy, e.w / 2, e.h / 2 - 4, 1.6, seed);
+    fillPts(body, RED);
+    strokePts(body, RED_DEEP, 3.5);
+
+    // Inner darker face dot
+    const face = ovalPath(cx + lookDir * 2, cy + 4, e.w * 0.28, e.h * 0.22, 1, seed + 50);
+    fillPts(face, RED_DEEP);
+
+    // Tiny eye dots (white-ish)
+    ctx.fillStyle = '#fffdf5';
+    ctx.beginPath(); ctx.arc(cx - 6 + lookDir, cy - 1, 2.4, 0, Math.PI*2); ctx.fill();
+    ctx.beginPath(); ctx.arc(cx + 6 + lookDir, cy - 1, 2.4, 0, Math.PI*2); ctx.fill();
+    ctx.fillStyle = INK;
+    ctx.beginPath(); ctx.arc(cx - 6 + lookDir, cy - 1, 1.2, 0, Math.PI*2); ctx.fill();
+    ctx.beginPath(); ctx.arc(cx + 6 + lookDir, cy - 1, 1.2, 0, Math.PI*2); ctx.fill();
+  }
+
+  function drawStar(s) {
+    if (s.taken) return;
+    const seed = Math.floor(s.x * 19 + s.y * 11);
+    const bob = Math.sin(state.lavaPhase * 1.5 + s.x * 0.05) * 4;
+    const path = starPath(s.x, s.y + bob, 22, 9, 1.5, seed);
+    // Outline only — like in drawing
+    strokePts(path, BLUE, 4.5);
+  }
+
+  function drawDoor() {
+    const d = state.level.door;
+    const ready = state.starsCollected >= state.totalStars;
+    const seed = Math.floor(d.x * 13 + d.y * 7);
+
+    if (ready) {
+      const pulse = 0.5 + Math.sin(state.lavaPhase * 4) * 0.25;
+      ctx.fillStyle = `rgba(255, 220, 80, ${0.18 + pulse * 0.18})`;
+      ctx.beginPath();
+      ctx.ellipse(d.x + d.w/2, d.y + d.h/2, d.w * 1.15, d.h * 0.85, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Door body — wobbly rectangle with rounded top
+    const pts = [];
+    // Left side bottom→top
+    const Ns = 8;
+    for (let i = 0; i <= Ns; i++) {
+      const t = i / Ns;
+      pts.push({
+        x: d.x + noise(seed + i * 1.7) * 1.2,
+        y: d.y + d.h - (d.h - 14) * t + noise(seed + i * 2.3) * 0.5,
+      });
+    }
+    // Arch left→right (half-circle going up over the top)
+    const archR = d.w / 2;
+    const archCx = d.x + d.w / 2;
+    const Na = 18;
+    for (let i = 1; i <= Na; i++) {
+      const t = i / Na;
+      const a = Math.PI - t * Math.PI;
+      pts.push({
+        x: archCx + Math.cos(a) * archR + noise(seed + 50 + i * 1.3) * 1,
+        y: d.y + 14 - Math.sin(a) * 14 + noise(seed + 50 + i * 2.1) * 1,
+      });
+    }
+    // Right side top→bottom
+    for (let i = 1; i <= Ns; i++) {
+      const t = i / Ns;
+      pts.push({
+        x: d.x + d.w + noise(seed + 100 + i * 1.7) * 1.2,
+        y: d.y + 14 + (d.h - 14) * t + noise(seed + 100 + i * 2.3) * 0.5,
+      });
+    }
+    // Bottom right→left
+    const Nb = 10;
+    for (let i = 1; i <= Nb; i++) {
+      const t = i / Nb;
+      pts.push({
+        x: d.x + d.w - d.w * t + noise(seed + 200 + i * 1.7) * 0.5,
+        y: d.y + d.h + noise(seed + 200 + i * 2.3) * 1.2,
+      });
+    }
+    fillPts(pts, ready ? '#fff5c8' : PAPER_FILL);
+    strokePts(pts, INK, 4.5);
+
+    // Knob (small filled circle)
+    ctx.fillStyle = INK;
+    ctx.beginPath();
+    ctx.arc(d.x + d.w - 11, d.y + d.h / 2 + 6, 3.2, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Step under door
+    const step = ovalPath(d.x + d.w / 2, d.y + d.h, d.w / 2 + 8, 5, 1, seed + 999);
+    fillPts(step, PAPER_FILL);
+    strokePts(step, INK, 3.5);
+  }
+
+  // ============================================================
+  //   LAVA — wavy lines + many curly red marker squiggles
+  // ============================================================
+  // Cache squiggle positions so they don't shuffle each frame
+  let lavaSquiggles = null;
+  function buildLavaSquiggles() {
+    const rng = mulberry32(7777);
+    const arr = [];
+    const count = 70;
+    for (let i = 0; i < count; i++) {
+      arr.push({
+        x: rng() * WORLD_W,
+        y: LAVA_Y + 6 + rng() * (WORLD_H - LAVA_Y - 12),
+        r: 5 + rng() * 9,
+        startA: rng() * Math.PI * 2,
+        sweep: Math.PI * 1.4 + rng() * Math.PI * 0.8,
+        bobX: rng() * 6 - 3,
+        bobY: rng() * 4 - 2,
+        bobSpeed: 0.5 + rng() * 1,
+        flat: 0.6 + rng() * 0.4,
+      });
+    }
+    lavaSquiggles = arr;
+  }
+
+  function drawLava() {
+    if (!lavaSquiggles) buildLavaSquiggles();
+    const phase = state.lavaPhase;
+
+    // Pale red body
+    ctx.fillStyle = RED_BG;
+    ctx.fillRect(0, LAVA_Y, WORLD_W, WORLD_H - LAVA_Y);
+
+    // Top wavy line (the boundary between lava and "above")
+    ctx.strokeStyle = RED_DEEP;
+    ctx.lineWidth = 5;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(0, LAVA_Y);
+    for (let x = 0; x <= WORLD_W; x += 6) {
+      const y = LAVA_Y + Math.sin(x * 0.04 + phase) * 7
+                       + Math.sin(x * 0.11 - phase * 0.6) * 3;
+      ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+
+    // Inner wave line, lighter
+    ctx.strokeStyle = RED;
+    ctx.lineWidth = 3.5;
+    ctx.beginPath();
+    ctx.moveTo(0, LAVA_Y + 14);
+    for (let x = 0; x <= WORLD_W; x += 8) {
+      const y = LAVA_Y + 14 + Math.sin(x * 0.035 - phase * 0.7) * 6;
+      ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+
+    // Curly squiggle loops scattered in the lava body
+    ctx.strokeStyle = RED;
+    ctx.lineWidth = 3;
+    for (let i = 0; i < lavaSquiggles.length; i++) {
+      const s = lavaSquiggles[i];
+      const ox = s.bobX * Math.sin(phase * s.bobSpeed + i);
+      const oy = s.bobY * Math.sin(phase * s.bobSpeed * 0.7 + i * 0.5);
+      ctx.beginPath();
+      const STEPS = 22;
+      for (let k = 0; k <= STEPS; k++) {
+        const t = k / STEPS;
+        const a = s.startA + s.sweep * t;
+        const x = s.x + ox + Math.cos(a) * s.r;
+        const y = s.y + oy + Math.sin(a) * s.r * s.flat;
+        if (k === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+    }
+
+    // A few darker accent loops
+    ctx.strokeStyle = RED_DEEP;
+    ctx.lineWidth = 2.2;
+    for (let i = 0; i < lavaSquiggles.length; i += 3) {
+      const s = lavaSquiggles[i];
+      const ox = s.bobX * Math.sin(phase * s.bobSpeed + i);
+      const oy = s.bobY * Math.sin(phase * s.bobSpeed * 0.7 + i * 0.5);
+      ctx.beginPath();
+      const STEPS = 16;
+      for (let k = 0; k <= STEPS; k++) {
+        const t = k / STEPS;
+        const a = s.startA + 0.5 + s.sweep * 0.7 * t;
+        const x = s.x + ox + Math.cos(a) * s.r * 0.55;
+        const y = s.y + oy + Math.sin(a) * s.r * 0.5;
+        if (k === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+    }
+  }
+
+  // ============================================================
+  //   PARTICLES + RENDER LOOP
+  // ============================================================
+  function drawParticles() {
+    for (const p of state.particles) {
+      ctx.fillStyle = p.color;
+      ctx.globalAlpha = Math.max(0, Math.min(1, p.life * 1.6));
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  function setWorldTransform() {
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.translate(offX, offY);
+    ctx.scale(scale, scale);
+  }
+
+  function render() {
+    // Paper background full-screen
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.fillStyle = PAPER;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    setWorldTransform();
+
+    // Paper inside world (in case clipping is needed)
+    ctx.fillStyle = PAPER;
+    ctx.fillRect(0, 0, WORLD_W, WORLD_H);
+
+    // Light blue wash in upper-left, like the drawing
+    const wash = ctx.createRadialGradient(WORLD_W * 0.18, WORLD_H * 0.18, 0,
+                                          WORLD_W * 0.18, WORLD_H * 0.18, WORLD_W * 0.55);
+    wash.addColorStop(0, 'rgba(180, 215, 230, 0.5)');
+    wash.addColorStop(1, 'rgba(180, 215, 230, 0)');
+    ctx.fillStyle = wash;
+    ctx.fillRect(0, 0, WORLD_W, WORLD_H);
+
+    // Entities
+    for (const plat of state.level.platforms) drawPlatform(plat);
+    drawDoor();
+    for (const s of state.level.stars) drawStar(s);
+    for (const e of state.level.enemies) drawEnemy(e);
+    drawPlayer();
+    drawParticles();
+    drawLava();
+  }
+
+  // ============================================================
+  //   MAIN LOOP
+  // ============================================================
+  let lastT = performance.now();
+  function loop(t) {
+    const dt = Math.min(0.033, (t - lastT) / 1000);
+    lastT = t;
+    update(dt);
+    render();
+    requestAnimationFrame(loop);
+  }
+
+  loadLevel(1);
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
