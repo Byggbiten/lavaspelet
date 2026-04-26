@@ -25,22 +25,28 @@
     z-index:5;
   }
 
-  .controls {
-    position:fixed; bottom:env(safe-area-inset-bottom, 0); left:0; right:0;
-    display:flex; justify-content:space-between; align-items:flex-end;
-    padding: 0 24px 24px; pointer-events:none; z-index:5;
+  .joystick {
+    position:fixed; border-radius:50%; pointer-events:none;
+    display:none; z-index:4; transform: translate(-50%, -50%);
   }
-  .pad { display:flex; gap:14px; pointer-events:auto; }
-  .btn {
-    width:78px; height:78px; border-radius:50%;
-    background:rgba(255,253,245,0.85); border:3px solid #231d18;
-    display:flex; align-items:center; justify-content:center;
-    font-size:34px; color:#231d18; font-weight:bold;
-    box-shadow: 0 4px 0 rgba(35,29,24,0.25);
-    transition: transform 0.05s, box-shadow 0.05s;
+  .joystick.show { display:block; }
+  #joy-base {
+    width:140px; height:140px;
+    background:rgba(255,253,245,0.32);
+    border:3px solid rgba(35,29,24,0.5);
+    box-shadow: 0 0 0 1px rgba(255,255,255,0.4);
   }
-  .btn.active { background:#fff5b3; transform:translateY(2px); box-shadow:0 2px 0 rgba(35,29,24,0.25); }
-  #jump { width:96px; height:96px; font-size:40px; }
+  #joy-stick {
+    width:62px; height:62px;
+    background:rgba(255,253,245,0.85);
+    border:3px solid rgba(35,29,24,0.85);
+  }
+  .hint {
+    position:fixed; bottom:max(env(safe-area-inset-bottom, 0), 14px);
+    left:0; right:0; text-align:center;
+    font-size:13px; color:rgba(35,29,24,0.55);
+    pointer-events:none; z-index:3; letter-spacing:0.3px;
+  }
 
   .overlay {
     position:fixed; inset:0; display:none;
@@ -76,15 +82,9 @@
   <div id="hud-stars">⭐ 0/2</div>
 </div>
 
-<div class="controls">
-  <div class="pad">
-    <div class="btn" id="btn-left">◀</div>
-    <div class="btn" id="btn-right">▶</div>
-  </div>
-  <div class="pad">
-    <div class="btn" id="jump">⤒</div>
-  </div>
-</div>
+<div class="joystick" id="joy-base"></div>
+<div class="joystick" id="joy-stick"></div>
+<div class="hint">Vänster sida = gå · Höger sida = hoppa</div>
 
 <div class="start-banner" id="banner">Samla stjärnorna och hoppa in i dörren!</div>
 
@@ -128,29 +128,84 @@
   // ============================================================
   const input = { left:false, right:false, jump:false, jumpPressed:false };
 
-  function bindBtn(id, key) {
-    const el = document.getElementById(id);
-    const press = e => {
-      if (e.cancelable) e.preventDefault();
-      input[key] = true;
-      if (key === 'jump') input.jumpPressed = true;
-      el.classList.add('active');
-    };
-    const release = e => {
-      if (e && e.cancelable) e.preventDefault();
-      input[key] = false;
-      el.classList.remove('active');
-    };
-    el.addEventListener('touchstart', press, {passive:false});
-    el.addEventListener('touchend', release, {passive:false});
-    el.addEventListener('touchcancel', release, {passive:false});
-    el.addEventListener('mousedown', press);
-    el.addEventListener('mouseup', release);
-    el.addEventListener('mouseleave', release);
+  // Virtual joystick (left half) + tap-to-jump (right half), with multi-touch
+  const joyBase  = document.getElementById('joy-base');
+  const joyStick = document.getElementById('joy-stick');
+  const JOY_MAX  = 60;
+  const JOY_DEAD = 12;
+  const activeTouches = { move: null, jump: null };
+
+  function showJoystick(x, y) {
+    joyBase.style.left = x + 'px';
+    joyBase.style.top  = y + 'px';
+    joyStick.style.left = x + 'px';
+    joyStick.style.top  = y + 'px';
+    joyBase.classList.add('show');
+    joyStick.classList.add('show');
   }
-  bindBtn('btn-left','left');
-  bindBtn('btn-right','right');
-  bindBtn('jump','jump');
+  function hideJoystick() {
+    joyBase.classList.remove('show');
+    joyStick.classList.remove('show');
+  }
+  function updateJoystick(curX, curY) {
+    const m = activeTouches.move;
+    if (!m) return;
+    const dx = curX - m.startX;
+    const dy = curY - m.startY;
+    const dist = Math.hypot(dx, dy);
+    const cx = dist > JOY_MAX ? (dx / dist) * JOY_MAX : dx;
+    const cy = dist > JOY_MAX ? (dy / dist) * JOY_MAX : dy;
+    joyStick.style.left = (m.startX + cx) + 'px';
+    joyStick.style.top  = (m.startY + cy) + 'px';
+    input.left  = dx < -JOY_DEAD;
+    input.right = dx >  JOY_DEAD;
+  }
+
+  function handleTouchStart(t) {
+    const halfW = window.innerWidth / 2;
+    if (t.clientX < halfW) {
+      if (!activeTouches.move) {
+        activeTouches.move = { id: t.identifier, startX: t.clientX, startY: t.clientY };
+        showJoystick(t.clientX, t.clientY);
+      }
+    } else {
+      if (!activeTouches.jump) {
+        activeTouches.jump = { id: t.identifier };
+        input.jumpPressed = true;
+        input.jump = true;
+      }
+    }
+  }
+  function handleTouchEnd(t) {
+    if (activeTouches.move && t.identifier === activeTouches.move.id) {
+      activeTouches.move = null;
+      input.left = false;
+      input.right = false;
+      hideJoystick();
+    } else if (activeTouches.jump && t.identifier === activeTouches.jump.id) {
+      activeTouches.jump = null;
+      input.jump = false;
+    }
+  }
+
+  canvas.addEventListener('touchstart', e => {
+    if (e.cancelable) e.preventDefault();
+    for (const t of e.changedTouches) handleTouchStart(t);
+  }, {passive:false});
+  canvas.addEventListener('touchmove', e => {
+    if (e.cancelable) e.preventDefault();
+    for (const t of e.changedTouches) {
+      if (activeTouches.move && t.identifier === activeTouches.move.id) {
+        updateJoystick(t.clientX, t.clientY);
+      }
+    }
+  }, {passive:false});
+  canvas.addEventListener('touchend', e => {
+    for (const t of e.changedTouches) handleTouchEnd(t);
+  }, {passive:false});
+  canvas.addEventListener('touchcancel', e => {
+    for (const t of e.changedTouches) handleTouchEnd(t);
+  }, {passive:false});
 
   window.addEventListener('keydown', e => {
     if (e.code === 'ArrowLeft' || e.code === 'KeyA') input.left = true;
@@ -165,9 +220,6 @@
     else if (e.code === 'ArrowRight' || e.code === 'KeyD') input.right = false;
     else if (e.code === 'Space' || e.code === 'ArrowUp' || e.code === 'KeyW') input.jump = false;
   });
-
-  canvas.addEventListener('touchstart', e => e.preventDefault(), {passive:false});
-  canvas.addEventListener('touchmove', e => e.preventDefault(), {passive:false});
 
   // ============================================================
   //   PHYSICS CONSTANTS
