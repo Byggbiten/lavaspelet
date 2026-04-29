@@ -6,6 +6,9 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="theme-color" content="#fbf6ea">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/svg+xml" href="icon.svg">
+<link rel="apple-touch-icon" href="icon.svg">
 <title>Stjärnjakten</title>
 <style>
   * { margin:0; padding:0; box-sizing:border-box; -webkit-tap-highlight-color:transparent; user-select:none; -webkit-user-select:none; }
@@ -122,6 +125,56 @@
   window.addEventListener('resize', resize);
   window.addEventListener('orientationchange', () => setTimeout(resize, 100));
   resize();
+
+  // ============================================================
+  //   AUDIO (lazy WebAudio — kid-friendly bleeps)
+  // ============================================================
+  let audioCtx = null;
+  let audioMuted = false;
+  function ensureAudio() {
+    if (audioMuted) return null;
+    if (!audioCtx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) { audioMuted = true; return null; }
+      audioCtx = new AC();
+    }
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+    return audioCtx;
+  }
+  function blip(freq, dur, type, gain) {
+    const ac = ensureAudio();
+    if (!ac) return;
+    const t = ac.currentTime;
+    const osc = ac.createOscillator();
+    const g = ac.createGain();
+    osc.type = type || 'square';
+    osc.frequency.setValueAtTime(freq, t);
+    g.gain.setValueAtTime(0, t);
+    g.gain.linearRampToValueAtTime(gain || 0.18, t + 0.01);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    osc.connect(g).connect(ac.destination);
+    osc.start(t);
+    osc.stop(t + dur + 0.02);
+    return osc;
+  }
+  function playSound(kind) {
+    if (audioMuted) return;
+    if (kind === 'jump')   blip(520, 0.10, 'square', 0.12);
+    else if (kind === 'bounce') {
+      const ac = ensureAudio(); if (!ac) return;
+      blip(380, 0.08, 'square', 0.14);
+      setTimeout(() => blip(740, 0.12, 'square', 0.14), 60);
+    }
+    else if (kind === 'star') {
+      blip(880, 0.07, 'triangle', 0.18);
+      setTimeout(() => blip(1320, 0.10, 'triangle', 0.16), 70);
+    }
+    else if (kind === 'stomp') blip(180, 0.18, 'sawtooth', 0.16);
+    else if (kind === 'die')   blip(140, 0.45, 'sawtooth', 0.18);
+    else if (kind === 'win') {
+      [523, 659, 784, 1047].forEach((f, i) => setTimeout(() => blip(f, 0.14, 'triangle', 0.18), i * 90));
+    }
+  }
 
   // ============================================================
   //   INPUT
@@ -245,6 +298,11 @@
     won: false,
     lavaPhase: 0,
     bannerShownForLevel: 0,
+    bestLevel: (() => {
+      try { return parseInt(localStorage.getItem('stjarnjakten-best') || '0', 10) || 0; }
+      catch (e) { return 0; }
+    })(),
+    paused: false,
   };
 
   // ============================================================
@@ -253,22 +311,21 @@
   function makeLevel1() {
     const platforms = [
       { x: 80,  y: 540, w: 380, h: 90, type: 'boat' },
-      { x: 880, y: 560, w: 130, h: 40, type: 'trampoline' },
-      { x: 700, y: 400, w: 150, h: 24, type: 'platform' },
+      { x: 600, y: 560, w: 130, h: 40, type: 'trampoline' },
+      { x: 800, y: 400, w: 150, h: 24, type: 'platform' },
       { x: 470, y: 300, w: 140, h: 24, type: 'platform' },
       { x: 200, y: 220, w: 180, h: 24, type: 'platform' },
     ];
     return {
       platforms,
       stars: [
-        { x: 775, y: 360, taken: false },
+        { x: 875, y: 360, taken: false },
         { x: 540, y: 260, taken: false },
       ],
       enemies: [
         { x: 280, y: 480, w: 50, h: 60, vx: 90, range: [110, 420], dead:false },
-        { x: 920, y: 500, w: 50, h: 60, vx: 70, range: [885, 985], dead:false },
       ],
-      door: { x: 250, y: 140, w: 60, h: 80, platform: 4 },
+      door: { x: 250, y: 140, w: 60, h: 80 },
       playerStart: { x: 220, y: 540 },
     };
   }
@@ -284,15 +341,18 @@
     const boatX = boatLeft ? 60 + Math.random() * 80 : WORLD_W - boatW - 60 - Math.random() * 80;
     platforms.push({ x: boatX, y: 540, w: boatW, h: 90, type: 'boat' });
 
+    // Trampoline must sit within the player's jump arc from the boat (≈300px gap).
     const trampW = 130;
+    const gap = 110 + Math.random() * 130; // 110-240px gap → comfortably jumpable
     const trampX = boatLeft
-      ? WORLD_W - trampW - 100 - Math.random() * 80
-      : 100 + Math.random() * 80;
+      ? boatX + boatW + gap
+      : boatX - gap - trampW;
     platforms.push({ x: trampX, y: 560, w: trampW, h: 40, type: 'trampoline' });
 
     let curX = trampX + trampW / 2;
     let curY = 460;
     let dir = boatLeft ? -1 : 1;
+    const MIN_Y = 130;
     for (let i = 0; i < numStars; i++) {
       const w = 130 + Math.random() * 40;
       const dxBase = 160 + Math.random() * 60;
@@ -301,7 +361,7 @@
       if (nextX < 100) { nextX = 100 + Math.random() * 80; dir = 1; }
       if (nextX + w > WORLD_W - 100) { nextX = WORLD_W - 100 - w - Math.random() * 80; dir = -1; }
       const dy = 90 + Math.random() * 20;
-      curY -= dy;
+      curY = Math.max(MIN_Y, curY - dy);
       platforms.push({ x: nextX, y: curY, w, h: 24, type: 'platform' });
       stars.push({ x: nextX + w / 2, y: curY - 50, taken: false });
       curX = nextX + w / 2;
@@ -385,7 +445,10 @@
   }
 
   function updateHud() {
-    document.getElementById('hud-level').textContent = 'Bana ' + state.levelNum;
+    const lvlEl = document.getElementById('hud-level');
+    lvlEl.textContent = state.bestLevel > 0
+      ? `Bana ${state.levelNum}  ·  🏆 ${state.bestLevel}`
+      : `Bana ${state.levelNum}`;
     document.getElementById('hud-stars').textContent = `⭐ ${state.starsCollected}/${state.totalStars}`;
   }
 
@@ -411,6 +474,7 @@
       p.vy = JUMP_VEL;
       p.onGround = false;
       p.canCutJump = true;
+      playSound('jump');
     }
     input.jumpPressed = false;
 
@@ -425,7 +489,6 @@
 
     p.x += p.vx * dt;
     for (const plat of state.level.platforms) {
-      if (plat.type === 'trampoline') continue;
       if (rectsOverlap(p, plat)) {
         if (p.vx > 0) p.x = plat.x - p.w;
         else if (p.vx < 0) p.x = plat.x + plat.w;
@@ -433,25 +496,37 @@
       }
     }
 
-    p.y += p.vy * dt;
+    // Sub-step y movement so we never tunnel through 24px platforms at high vy
+    const yMove = p.vy * dt;
+    const ySteps = Math.max(1, Math.ceil(Math.abs(yMove) / 10));
+    const yStep = yMove / ySteps;
     p.onGround = false;
-    for (const plat of state.level.platforms) {
-      if (rectsOverlap(p, plat)) {
-        if (p.vy > 0) {
+    for (let s = 0; s < ySteps; s++) {
+      p.y += yStep;
+      let landed = false;
+      for (const plat of state.level.platforms) {
+        if (!rectsOverlap(p, plat)) continue;
+        if (yStep > 0) {
           p.y = plat.y - p.h;
           if (plat.type === 'trampoline') {
             p.vy = TRAMPOLINE_VEL;
             p.canCutJump = false;
             spawnBounceParticles(plat);
+            playSound('bounce');
           } else {
             p.vy = 0;
             p.onGround = true;
           }
-        } else if (p.vy < 0 && plat.type !== 'trampoline') {
+          landed = true;
+          break;
+        } else if (yStep < 0 && plat.type !== 'trampoline') {
           p.y = plat.y + plat.h;
           p.vy = 0;
+          landed = true;
+          break;
         }
       }
+      if (landed) break;
     }
 
     if (p.x < 0) p.x = 0;
@@ -466,11 +541,13 @@
       if (e.x + e.w > e.range[1]) { e.x = e.range[1] - e.w; e.vx = -Math.abs(e.vx); }
 
       if (rectsOverlap(p, e)) {
-        if (p.vy > 0 && (p.y + p.h - 14) < e.y) {
+        if (p.vy > 0 && (p.y + p.h) < e.y + 20) {
           e.dead = true;
+          p.y = e.y - p.h;
           p.vy = STOMP_VEL;
           p.canCutJump = false;
           spawnStompParticles(e);
+          playSound('stomp');
         } else {
           die('Den arga tog dig!');
         }
@@ -479,11 +556,13 @@
 
     for (const s of state.level.stars) {
       if (s.taken) continue;
-      const sBox = { x: s.x - 22, y: s.y - 22, w: 44, h: 44 };
+      const bob = Math.sin(state.lavaPhase * 1.5 + s.x * 0.05) * 4;
+      const sBox = { x: s.x - 22, y: s.y + bob - 22, w: 44, h: 44 };
       if (rectsOverlap(p, sBox)) {
         s.taken = true;
         state.starsCollected++;
-        spawnStarParticles(s);
+        spawnStarParticles({ x: s.x, y: s.y + bob });
+        playSound('star');
         updateHud();
       }
     }
@@ -493,7 +572,7 @@
       if (rectsOverlap(p, d)) win();
     }
 
-    state.lavaPhase += dt * 1.5;
+    state.lavaPhase = (state.lavaPhase + dt * 1.5) % (Math.PI * 2);
 
     for (const part of state.particles) {
       part.x += part.vx * dt;
@@ -511,7 +590,7 @@
       state.particles.push({
         x: s.x, y: s.y,
         vx: Math.cos(a) * v, vy: Math.sin(a) * v - 100,
-        life: 0.7, color: '#3e6dc4', size: 4 + Math.random() * 4,
+        life: 0.7, color: BLUE, size: 4 + Math.random() * 4,
       });
     }
   }
@@ -542,18 +621,24 @@
     state.gameOver = true;
     state.player.vy = -300;
     state.player.vx = 0;
+    playSound('die');
     setTimeout(() => showOverlay('Hoppsan! 🔥', reason || 'Försök igen!', 'Försök igen', () => loadLevel(state.levelNum)), 700);
   }
   function win() {
     if (state.won) return;
     state.won = true;
+    playSound('win');
+    if (state.levelNum > state.bestLevel) {
+      state.bestLevel = state.levelNum;
+      try { localStorage.setItem('stjarnjakten-best', String(state.bestLevel)); } catch (e) {}
+    }
     const d = state.level.door;
     for (let i = 0; i < 30; i++) {
       const a = Math.random() * Math.PI * 2;
       state.particles.push({
         x: d.x + d.w / 2, y: d.y + d.h / 2,
         vx: Math.cos(a) * 280, vy: Math.sin(a) * 280 - 200,
-        life: 0.9, color: ['#3e6dc4','#ffd84a','#7bc242'][i%3], size: 5 + Math.random() * 4,
+        life: 0.9, color: [BLUE,'#ffd84a','#7bc242'][i%3], size: 5 + Math.random() * 4,
       });
     }
     setTimeout(() => loadLevel(state.levelNum + 1), 900);
@@ -1031,13 +1116,81 @@
   function loop(t) {
     const dt = Math.min(0.033, (t - lastT) / 1000);
     lastT = t;
-    update(dt);
-    render();
+    if (!state.paused) {
+      update(dt);
+      render();
+    }
     requestAnimationFrame(loop);
   }
 
+  document.addEventListener('visibilitychange', () => {
+    state.paused = document.hidden;
+    lastT = performance.now();
+    if (document.hidden) {
+      input.left = false; input.right = false;
+      input.jump = false; input.jumpPressed = false;
+    }
+  });
+
   loadLevel(1);
   requestAnimationFrame(loop);
+
+  window.__game = { state, loadLevel, makeRandomLevel, makeLevel1, input };
+})();
+
+// ============================================================
+//   PWA — service worker + auto-update
+//   Registrerar SW, lyssnar efter nya versioner, applicerar dem,
+//   och pollar index.html (ETag/Last-Modified) som extra säkerhet
+//   ifall SW-filen inte ändrats men HTML har.
+// ============================================================
+(function () {
+  if (!('serviceWorker' in navigator)) return;
+  if (location.protocol === 'file:') return;
+
+  let reloading = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (reloading) return;
+    reloading = true;
+    location.reload();
+  });
+
+  navigator.serviceWorker.register('sw.js').then((reg) => {
+    function applyUpdate(worker) {
+      if (!worker) return;
+      worker.addEventListener('statechange', () => {
+        if (worker.state === 'installed' && navigator.serviceWorker.controller) {
+          worker.postMessage({ type: 'SKIP_WAITING' });
+        }
+      });
+    }
+    if (reg.waiting) applyUpdate(reg.waiting);
+    reg.addEventListener('updatefound', () => applyUpdate(reg.installing));
+
+    const checkSW = () => { try { reg.update(); } catch (_) {} };
+    setInterval(checkSW, 60 * 1000);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) checkSW(); });
+  }).catch(() => {});
+
+  // ETag/Last-Modified-poll: fångar upp HTML-ändringar även om SW är samma fil.
+  let initialTag = null;
+  async function checkHtmlUpdate() {
+    try {
+      const res = await fetch(location.pathname + location.search, {
+        method: 'HEAD', cache: 'no-store',
+      });
+      const tag = res.headers.get('etag') || res.headers.get('last-modified');
+      if (!tag) return;
+      if (initialTag === null) { initialTag = tag; return; }
+      if (tag !== initialTag && !reloading) {
+        reloading = true;
+        location.reload();
+      }
+    } catch (_) {}
+  }
+  setInterval(checkHtmlUpdate, 60 * 1000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) checkHtmlUpdate(); });
+  checkHtmlUpdate();
 })();
 </script>
 </body>

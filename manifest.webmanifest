@@ -1,0 +1,16 @@
+{
+  "name": "Stjärnjakten",
+  "short_name": "Stjärnjakten",
+  "description": "Hoppspel med lava, stjärnor och dörrar — handritat i pappersstil.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "fullscreen",
+  "orientation": "any",
+  "background_color": "#fbf6ea",
+  "theme_color": "#fbf6ea",
+  "lang": "sv",
+  "icons": [
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
+    { "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "maskable" }
+  ]
+}
